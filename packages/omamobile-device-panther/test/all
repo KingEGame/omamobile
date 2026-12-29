@@ -1,8 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Tests for omamobile-device-panther. reboot-to is compiled from
-# src/reboot-to.c in this directory, so a copied package still builds.
-# Do not execute reboot-to.
+# Tests for omamobile-device-panther. reboot-to and omamobile-bootctl are
+# compiled from src/ in this directory, so a copied package still builds.
+# Do not execute reboot-to. omamobile-bootctl runs only against synthetic
+# files in the test's temporary directory.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 fail() { printf 'not ok - %s\n' "$1" >&2; exit 1; }
@@ -21,6 +22,9 @@ if [[ -f ../omamobile-device-cheetah/src/reboot-to.c ]]; then
   cmp -s src/reboot-to.c ../omamobile-device-cheetah/src/reboot-to.c \
     || fail "reboot-to.c drifted from the cheetah package"
   pass "reboot-to.c matches the cheetah source"
+  cmp -s src/omamobile-bootctl.c ../omamobile-device-cheetah/src/omamobile-bootctl.c \
+    || fail "omamobile-bootctl.c drifted from the cheetah package"
+  pass "omamobile-bootctl.c matches the cheetah source"
   cmp -s vendor/udev/rules.d/10-omamobile-storage.rules \
     ../omamobile-device-cheetah/vendor/udev/rules.d/10-omamobile-storage.rules \
     || fail "the storage rule drifted from the cheetah package"
@@ -105,12 +109,61 @@ if [[ -f ../../device/panther/device.conf ]]; then
   pass "device.conf matches the descriptor"
 fi
 
-./build "$tmp/build" || fail "reboot-to compiles"
-[[ -x $tmp/build/reboot-to ]] || fail "reboot-to is not executable"
-pass "reboot-to compiles"
+./build "$tmp/build" || fail "C tools compile"
+[[ -x $tmp/build/reboot-to && -x $tmp/build/omamobile-bootctl ]] || fail "the C tools are not executable"
+pass "C tools compile"
+
+# omamobile-bootctl against synthetic devinfo files. The slot bytes are the
+# ones read on the first Pixel 7, one boot after --set-active=b
+# (device/panther/NOTES.md, 2026-10-27): slot a 02 0a, slot b 02 04.
+devinfo() {  # devinfo FILE MINOR
+  python3 - "$1" "$2" <<'PY'
+import struct, sys
+buf = bytearray(8192)
+buf[0:4] = b"DEVI"
+struct.pack_into("<HH", buf, 4, 3, int(sys.argv[2]))
+buf[0x30:0x34] = bytes([2, 0x0a, 0, 0])   # slot a: successful, fastboot_ok
+buf[0x34:0x38] = bytes([2, 0x04, 0, 0])   # slot b: active, not successful
+open(sys.argv[1], "wb").write(buf)
+PY
+}
+# 3.15, the second Pixel 7's layout and the one the tool is verified on: a
+# dry run of mark-successful plans one byte and writes nothing.
+devinfo "$tmp/devinfo315" 15
+cp "$tmp/devinfo315" "$tmp/devinfo315.orig"
+"$tmp/build/omamobile-bootctl" dump "$tmp/devinfo315" | grep -c 'version: 3.15' >/dev/null || fail "bootctl decodes devinfo 3.15"
+plan=$("$tmp/build/omamobile-bootctl" mark-successful "$tmp/devinfo315" b 2>&1 || true)
+grep -q '0x35: 04 -> 06' <<<"$plan" || fail "mark-successful plans one byte (0x35: 04 -> 06)"
+cmp -s "$tmp/devinfo315" "$tmp/devinfo315.orig" || fail "a dry run writes nothing"
+pass "bootctl dry run on devinfo 3.15 plans one byte and writes nothing"
+
+# 3.19, the first Pixel 7's layout and the one newer bootloaders write: the
+# shipped build reads it and refuses to write it, with or without
+# --i-understand.
+devinfo "$tmp/devinfo319" 19
+cp "$tmp/devinfo319" "$tmp/devinfo319.orig"
+"$tmp/build/omamobile-bootctl" dump "$tmp/devinfo319" | grep -c 'version: 3.19' >/dev/null || fail "bootctl dump reads devinfo 3.19"
+for extra in "" --i-understand; do
+  out=$("$tmp/build/omamobile-bootctl" mark-successful "$tmp/devinfo319" b $extra 2>&1 || true)
+  grep -c 'refusing to write' <<<"$out" >/dev/null || fail "the shipped build did not refuse devinfo 3.19 ($extra)"
+  if grep -q '0x35:' <<<"$out"; then fail "the shipped build planned a write to devinfo 3.19 ($extra)"; fi
+  cmp -s "$tmp/devinfo319" "$tmp/devinfo319.orig" || fail "the shipped build wrote devinfo 3.19 ($extra)"
+done
+if grep -q 'OMAMOBILE_DEVINFO_EXTRA_MINOR' build; then
+  fail "build passes an extra devinfo minor"
+fi
+pass "the shipped bootctl reads devinfo 3.19 and refuses to write it"
+
+# What a build with the 3.19 define would plan, as a dry run on a copy:
+# the same one byte. This binary is not staged (BOOT-SUCCESS-PLAN B2).
+${CC:-cc} -O2 -DOMAMOBILE_DEVINFO_EXTRA_MINOR=19 -o "$tmp/bootctl319" src/omamobile-bootctl.c
+plan=$("$tmp/bootctl319" mark-successful "$tmp/devinfo319" b 2>&1 || true)
+grep -q '0x35: 04 -> 06' <<<"$plan" || fail "a 3.19 dry run plans one byte (0x35: 04 -> 06)"
+cmp -s "$tmp/devinfo319" "$tmp/devinfo319.orig" || fail "a 3.19 dry run writes nothing"
+pass "a dry run with the 3.19 define plans the same one byte and writes nothing"
 
 ./install "$tmp/root" "$tmp/build"
-for f in usr/bin/reboot-to \
+for f in usr/bin/reboot-to usr/bin/omamobile-bootctl \
          usr/lib/udev/rules.d/10-omamobile-storage.rules \
          usr/lib/udev/rules.d/20-omamobile-gpu-always-on.rules \
          usr/lib/udev/rules.d/72-omamobile-feedbackd.rules \
@@ -261,7 +314,7 @@ grep -q 'modprobe -r brcmfmac_wcc brcmfmac pcie_gs201' bin/omamobile-sleep \
 grep -q 'i2c-tools' PKGBUILD || fail "omamobile-usb-rescue needs i2c-tools"
 grep -q '^PACKAGE=omamobile-device-panther$' "$tmp/root/usr/share/omamobile/device.conf" \
   || fail "the installed descriptor is panther"
-for absent in usr/bin/omamobile-boot-success usr/bin/omamobile-bootctl \
+for absent in usr/bin/omamobile-boot-success \
               usr/lib/systemd/system/omamobile-boot-success.service \
               usr/bin/omamobile-charge-guard \
               usr/lib/systemd/logind.conf.d/10-omamobile-lid.conf; do
@@ -273,7 +326,10 @@ for wants in "$tmp"/root/usr/lib/systemd/system/*.wants/*; do
     *) fail "install enables ${wants#$tmp/root/}" ;;
   esac
 done
-pass "install stages the udev rules, the USB link and its rescue, Wi-Fi, and the mirrorlist; it starts only the USB rescue, guarded Wi-Fi, the guarded AoC and the camera timer, and nothing that marks a slot or starts the modem or the charger"
+if grep -rIl 'omamobile-bootctl' "$tmp/root" | grep -v '/usr/share/omamobile/device.conf$' | grep -c . >/dev/null; then
+  fail "something staged calls omamobile-bootctl"
+fi
+pass "install stages the udev rules, the USB link and its rescue, Wi-Fi, and the mirrorlist; it starts only the USB rescue, guarded Wi-Fi, the guarded AoC and the camera timer, and nothing that marks a slot or starts the modem or the charger; omamobile-bootctl is staged with no caller"
 # The cameras: drivers blacklisted, loaded only by omamobile-camera-start
 # from the timer, on panther's CSIS (1a450000; cheetah's is 1a460000).
 cam=$tmp/root/usr/bin/omamobile-camera-start

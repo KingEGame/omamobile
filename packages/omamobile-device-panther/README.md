@@ -33,6 +33,8 @@ Omamobile's first userspace package for the Google Pixel 7 (codename panther, Te
 | `vendor/modprobe.d/omamobile-modem.conf`, `vendor/modprobe.d/omamobile-cpif.conf` | `/usr/lib/modprobe.d` | The modem's policy (`omamobile-modem-policy`), the Pixel 7 Pro's: `pcie_gs201_cp`, `cpif` and `shm_ipc` never autoload, so only omamobile-modem's guarded start loads them. Nothing wants `omamobile-modem-boot.target`: the modem starts by hand (`systemctl start omamobile-modem`) after `tools/phone-provision -d panther`. device/panther/MODEM-PLAN.md |
 | `vendor/systemd/system/omamobile-sitd.service.d/10-device-modem.conf`, `vendor/systemd/system/omamobile-sitd.service.d/20-cp-online.conf`, `vendor/omamobile/modem-sit.conf.d/50-panther.conf` | `/usr/lib/systemd/system/omamobile-sitd.service.d`, `/usr/lib/omamobile/modem-sit.conf.d` | The SIT RIL's policy (`omamobile-sitd-policy`), the Pixel 7 Pro's: sitd requires the modem's unit and waits for the CP to be ONLINE (`omamobile-modem-cp wait-online 120`); call audio through the AoC card in earpiece mode, and the screen state told to the modem. MODEM-PLAN M4-M5 |
 
-`./build [DIR]` compiles `reboot-to` from this directory, `./install DESTDIR [DIR]` stages the files, and `test/all` checks the copies when it is run from the repository.
+`./build [DIR]` compiles `omamobile-bootctl` and `reboot-to` from this directory, `./install DESTDIR [DIR]` stages the files, and `test/all` checks the copies when it is run from the repository.
 
-Not in this package: the boot-success marker, the modem, and the slot-B image hook. Those stay out until each one has its own runbook.
+`omamobile-bootctl` is the Pixel 7 Pro's, staged for `omamobile-bootctl dump` and the dry run of `mark-successful`, which read `devinfo` and write nothing. No script or unit calls it, and the shipped build refuses to write a `devinfo` layout other than 3.15 ([BOOT-SUCCESS-PLAN](../../device/panther/BOOT-SUCCESS-PLAN.md)).
+
+Not in this package: the boot-success marker (the script and unit that would write `devinfo`), the modem, and the slot-B image hook. Those stay out until each one has its own runbook.

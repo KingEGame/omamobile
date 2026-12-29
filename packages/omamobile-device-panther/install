@@ -1,7 +1,9 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # Stage omamobile-device-panther into DESTDIR. Nothing is enabled that would
-# mark a slot successful or start the modem or the charger. Wi-Fi starts at
+# mark a slot successful or start the modem or the charger. omamobile-bootctl
+# is staged for its read-only dump and dry run; no script or unit calls it
+# (device/panther/BOOT-SUCCESS-PLAN.md). Wi-Fi starts at
 # boot only through its hang-safe guard (omamobile-wifi.service). The camera
 # drivers load only from omamobile-camera.timer, 40 s into the boot, behind
 # a hang marker, and only on a DTB with the camera receiver enabled.
@@ -12,6 +14,7 @@ destination=${1:?Usage: ./install DESTDIR [BUILDDIR]}
 build=${2:-build}
 [[ $destination == /* && $destination != "/" ]] || { echo "Use an absolute staging directory" >&2; exit 1; }
 install -Dm755 "$build/reboot-to" "$destination/usr/bin/reboot-to"
+install -Dm755 "$build/omamobile-bootctl" "$destination/usr/bin/omamobile-bootctl"
 install -Dm755 bin/omamobile-usb-rescue "$destination/usr/bin/omamobile-usb-rescue"
 install -Dm644 vendor/systemd/system/omamobile-usb-rescue.service \
   "$destination/usr/lib/systemd/system/omamobile-usb-rescue.service"
